@@ -1,0 +1,13 @@
+{
+  "name": "limit-band",
+  "owner": {
+    "name": "gansderalte-prog"
+  },
+  "plugins": [
+    {
+      "name": "limit-band",
+      "source": "./"
+    }
+  ],
+  "description": "Leiste mit Kontext- und Nutzungslimit-Anzeige für Claude Code"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "limit-band",
+  "version": "0.1.0",
+  "description": "Leiste über dem Eingabefeld: Kontextfüllung und Nutzungslimits (5 Std., Woche)",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": {
+    "name": "gansderalte-prog"
+  }
+}
