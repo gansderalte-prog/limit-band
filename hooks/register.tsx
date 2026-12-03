@@ -85,8 +85,8 @@ function esc(t: string): string {
 }
 
 const SVG_W = 760
-const SVG_H = 44
-const RING_W = 74
+const SVG_H = 30
+const RING_W = 70
 const SEP_GAP = 22
 
 function barSvg(width: number, percent: number, segments: number, color: keyof typeof GRADIENTS): string {
@@ -94,8 +94,8 @@ function barSvg(width: number, percent: number, segments: number, color: keyof t
   if (segments <= 1) {
     const w = p <= 0 ? 0 : Math.max(8, width * p)
     return (
-      `<rect x="0" y="25" width="${width.toFixed(1)}" height="8" rx="4" class="t"/>` +
-      (w > 0 ? `<rect x="0" y="25" width="${w.toFixed(1)}" height="8" rx="4" fill="url(#g-${color})"/>` : '')
+      `<rect x="0" y="20" width="${width.toFixed(1)}" height="6" rx="3" class="t"/>` +
+      (w > 0 ? `<rect x="0" y="20" width="${w.toFixed(1)}" height="6" rx="3" fill="url(#g-${color})"/>` : '')
     )
   }
   const gap = 3
@@ -104,64 +104,66 @@ function barSvg(width: number, percent: number, segments: number, color: keyof t
   for (let i = 0; i < segments; i++) {
     const x = i * (seg + gap)
     const f = Math.max(0, Math.min(1, p * segments - i))
-    out += `<rect x="${x.toFixed(1)}" y="25" width="${seg.toFixed(1)}" height="8" rx="3" class="t"/>`
+    out += `<rect x="${x.toFixed(1)}" y="20" width="${seg.toFixed(1)}" height="6" rx="3" class="t"/>`
     if (f > 0) {
       const w = Math.max(6, seg * f)
-      out += `<rect x="${x.toFixed(1)}" y="25" width="${w.toFixed(1)}" height="8" rx="3" fill="url(#g-${color})"/>`
+      out += `<rect x="${x.toFixed(1)}" y="20" width="${w.toFixed(1)}" height="6" rx="3" fill="url(#g-${color})"/>`
     }
   }
   return out
 }
 
-function ringSvg(ring: Ring, isKeepWarm: boolean): string {
-  const r = 15
-  const cx = 19
-  const cy = 22
+function ringSvg(ring: Ring, isKeepWarm: boolean, x0: number): string {
+  const r = 11
+  const cx = x0 + RING_W - 13
+  const cy = 15
   const c = 2 * Math.PI * r
   const dash = (c * ring.fraction).toFixed(2)
   return (
-    `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke-width="4" class="rt"/>` +
+    `<text x="${cx - 18}" y="12" text-anchor="end" class="l">Cache</text>` +
+    `<text x="${cx - 18}" y="25" text-anchor="end" class="h">${isKeepWarm ? 'warm ☕' : ring.isCold ? 'neu' : 'aktiv'}</text>` +
+    `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke-width="3" class="rt"/>` +
     (ring.isCold
       ? ''
-      : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${ring.color}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${dash} ${c.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>`) +
-    `<text x="${cx}" y="${cy + 4}" text-anchor="middle" class="rl"${ring.isCold ? '' : ` style="fill:${ring.color}"`}>${esc(ring.label)}</text>` +
-    `<text x="44" y="19" class="l">Cache</text>` +
-    `<text x="44" y="33" class="h">${isKeepWarm ? 'warm ☕' : ring.isCold ? 'neu' : 'aktiv'}</text>`
+      : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${ring.color}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${dash} ${c.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>`) +
+    `<text x="${cx}" y="${cy + 3.5}" text-anchor="middle" class="rl"${ring.isCold ? '' : ` style="fill:${ring.color}"`}>${esc(ring.label)}</text>`
   )
 }
 
 function bandSvg(meters: Meter[], ring: Ring | null, isKeepWarm: boolean): string {
-  const startX = ring ? RING_W + SEP_GAP : 0
+  const ringX = SVG_W - RING_W
+  const endX = ring ? ringX - SEP_GAP : SVG_W
   const n = meters.length
-  const col = (SVG_W - startX - SEP_GAP * 2 * (n - 1)) / n
+  const col = (endX - SEP_GAP * 2 * (n - 1)) / n
+  const startX = 0 as number
   const defs = (Object.keys(GRADIENTS) as (keyof typeof GRADIENTS)[])
     .map(k => `<linearGradient id="g-${k}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${GRADIENTS[k][0]}"/><stop offset="1" stop-color="${GRADIENTS[k][1]}"/></linearGradient>`)
     .join('')
   let body = ''
   if (ring) {
-    body += ringSvg(ring, isKeepWarm)
-    body += `<line x1="${RING_W + SEP_GAP / 2}" y1="9" x2="${RING_W + SEP_GAP / 2}" y2="35" class="s"/>`
+    body += `<line x1="${ringX - SEP_GAP / 2}" y1="5" x2="${ringX - SEP_GAP / 2}" y2="26" class="s"/>`
+    body += ringSvg(ring, isKeepWarm, ringX)
   }
   meters.forEach((m, i) => {
     const x = startX + i * (col + SEP_GAP * 2)
     if (i > 0) {
       const sx = x - SEP_GAP
-      body += `<line x1="${sx.toFixed(1)}" y1="9" x2="${sx.toFixed(1)}" y2="35" class="s"/>`
+      body += `<line x1="${sx.toFixed(1)}" y1="5" x2="${sx.toFixed(1)}" y2="26" class="s"/>`
     }
     const c = colorFor(m.percent)
     body +=
       `<g transform="translate(${x.toFixed(1)},0)">` +
-      `<text x="0" y="15" class="l">${esc(m.label)}` +
+      `<text x="0" y="12" class="l">${esc(m.label)}` +
       (m.hint ? `<tspan class="h" dx="8">${esc(m.hint)}</tspan>` : '') +
       `</text>` +
-      `<text x="${col.toFixed(1)}" y="15" text-anchor="end" class="${m.percent >= 70 ? `v ${c}` : 'v'}">${esc(m.value)}</text>` +
+      `<text x="${col.toFixed(1)}" y="12" text-anchor="end" class="${m.percent >= 70 ? `v ${c}` : 'v'}">${esc(m.value)}</text>` +
       barSvg(col, m.percent, m.segments, c) +
       `</g>`
   })
   const style =
-    `text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;font-size:12.5px}` +
+    `text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;font-size:12px}` +
     `.l{fill:#57606a;font-weight:500}.h{fill:#8c959f;font-weight:400;font-size:11.5px}.v{fill:#1f2328;font-weight:650}` +
-    `.rl{fill:#57606a;font-weight:650;font-size:10.5px}.rt{stroke:#8c959f;stroke-opacity:.22}` +
+    `.rl{fill:#57606a;font-weight:650;font-size:8.5px}.rt{stroke:#8c959f;stroke-opacity:.22}` +
     `.t{fill:#8c959f;fill-opacity:.22}.s{stroke:#8c959f;stroke-opacity:.35;stroke-width:1}.warning{fill:#9a6700}.error{fill:#cf222e}` +
     `@media (prefers-color-scheme:dark){.l{fill:#b1bac4}.h{fill:#7d8590}.v{fill:#e6edf3}.rl{fill:#b1bac4}.rt{stroke:#ffffff;stroke-opacity:.1}` +
     `.t{fill:#ffffff;fill-opacity:.09}.s{stroke:#ffffff;stroke-opacity:.18}.warning{fill:#e3b341}.error{fill:#ff7b72}}`
@@ -316,7 +318,7 @@ export const register: Register = on => {
         .filter(Boolean)
         .join(', ')
       return (
-        <Box flexDirection="row" alignItems="center" gap="sm" paddingX={1} paddingY="xs">
+        <Box flexDirection="row" alignItems="center" gap="sm" paddingX={1}>
           <Svg source={bandSvg(meters, ring, kw.isOn)} alt={alt} />
           {toggle}
         </Box>
@@ -325,15 +327,6 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="row" flexWrap="wrap" columnGap="lg" paddingX={1}>
-        {ring ? (
-          <Box key="cache" flexDirection="row" gap="xs">
-            <Text color="subtle">Cache</Text>
-            <Text bold color={ring.isCold ? 'subtle' : ring.fraction < 0.15 ? 'error' : ring.fraction < 0.4 ? 'warning' : 'success'}>
-              {ring.isCold ? 'kalt' : `● ${ring.label}`}
-            </Text>
-            <Text color="subtle">│</Text>
-          </Box>
-        ) : null}
         {meters.map((m, i) => {
           const b = termBar(m.percent, m.segments)
           const color = colorFor(m.percent)
@@ -348,6 +341,15 @@ export const register: Register = on => {
             </Box>
           )
         })}
+        {ring ? (
+          <Box key="cache" flexDirection="row" gap="xs">
+            <Text color="subtle">│</Text>
+            <Text color="subtle">Cache</Text>
+            <Text bold color={ring.isCold ? 'subtle' : ring.fraction < 0.15 ? 'error' : ring.fraction < 0.4 ? 'warning' : 'success'}>
+              {ring.isCold ? 'kalt' : `● ${ring.label}`}
+            </Text>
+          </Box>
+        ) : null}
         {toggle}
       </Box>
     )
