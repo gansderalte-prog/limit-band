@@ -26,7 +26,7 @@ test('Leiste mit Cache-Ring, Segmenten und Warmhalte-Knopf', async ($, on) => {
 
   const term = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
   expect((await term.find({ type: 'Text', text: /^41%$/ }))?.text).toBe('41%')
-  expect((await term.find({ type: 'Text', text: /42m/ }))?.text).toContain('42m')
+  expect((await term.find({ type: 'Text', text: /^42m$/ }))?.text).toBe('42m')
   await term.unmount()
 
   for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
@@ -35,8 +35,8 @@ test('Leiste mit Cache-Ring, Segmenten und Warmhalte-Knopf', async ($, on) => {
     const src: string = svg.props?.source ?? svg.source
     expect(src).toContain('Kontext')
     expect(src).toContain('76%')
-    expect(src).toContain('42m')
     expect(await ui.find({ type: 'Button', key: 'keep-warm' } as any)).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /^42m$/ }))?.text).toBe('42m')
     await ui.unmount()
   }
 })

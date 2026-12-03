@@ -57,8 +57,15 @@ type Ring = { left: number; fraction: number; color: string; label: string; isCo
 
 /** Farbton von Grün (viel Zeit) über Gelb nach Rot (kurz vor kalt). */
 function ringColor(fraction: number): string {
-  const hue = Math.round(Math.max(0, Math.min(1, (fraction - 0.04) / 0.6)) * 130)
-  return `hsl(${hue}, 72%, 52%)`
+  const h = Math.max(0, Math.min(1, (fraction - 0.04) / 0.6)) * 130
+  // HSL(h, 72%, 52%) -> Hex
+  const sat = 0.72
+  const l = 0.52
+  const k = (n: number) => (n + h / 30) % 12
+  const a = sat * Math.min(l, 1 - l)
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))
+  const hex = (x: number) => Math.round(x * 255).toString(16).padStart(2, '0')
+  return `#${hex(f(0))}${hex(f(8))}${hex(f(4))}`
 }
 
 function ringFor(cache: Snapshot['cache'], now: number): Ring | null {
@@ -68,6 +75,17 @@ function ringFor(cache: Snapshot['cache'], now: number): Ring | null {
   const fraction = Math.min(1, left / cache.ttlMs)
   const label = left >= 60_000 ? `${Math.ceil(left / 60_000)}m` : `${Math.ceil(left / 1000)}s`
   return { left, fraction, color: ringColor(fraction), label, isCold: false }
+}
+
+/** Kuchen-Symbol für die verbleibende Zeit: voll ● bis leer ○. */
+function pie(ring: Ring): string {
+  if (ring.isCold) return '○'
+  const f = ring.fraction
+  if (f > 0.875) return '●'
+  if (f > 0.625) return '◕'
+  if (f > 0.375) return '◑'
+  if (f > 0.125) return '◔'
+  return '◌'
 }
 
 // ---------- SVG ----------
@@ -291,11 +309,11 @@ export const register: Register = on => {
 
     const { Box, Text, Button } = $.ui.resolve(e)
 
+    const cacheColor = ring && !ring.isCold ? ring.color : '#8c959f'
     const toggle = (
       <Button
         key="keep-warm"
-        label={kw.isOn ? '☕ Warmhalten: an' : 'Warmhalten: aus'}
-        variant={kw.isOn ? 'primary' : 'secondary'}
+        plain
         onPress={async () => {
           const isOn = !(await read($, keepWarm)).isOn
           await update($, keepWarm, () => ({ isOn, pokes: 0 }))
@@ -306,7 +324,11 @@ export const register: Register = on => {
           )
           await arm($)
         }}
-      />
+      >
+        <Text color={cacheColor}>{ring ? pie(ring) : '○'}</Text>{' '}
+        <Text bold color={cacheColor}>{ring ? (ring.isCold ? 'kalt' : ring.label) : 'Cache'}</Text>
+        {kw.isOn ? ' ☕' : ''}
+      </Button>
     )
 
     if (e.surface !== 'terminal') {
@@ -319,7 +341,8 @@ export const register: Register = on => {
         .join(', ')
       return (
         <Box flexDirection="row" alignItems="center" gap="sm" paddingX={1}>
-          <Svg source={bandSvg(meters, ring, kw.isOn)} alt={alt} />
+          <Svg source={bandSvg(meters, null, kw.isOn)} alt={alt} />
+          <Text color="subtle">│</Text>
           {toggle}
         </Box>
       )
@@ -341,15 +364,7 @@ export const register: Register = on => {
             </Box>
           )
         })}
-        {ring ? (
-          <Box key="cache" flexDirection="row" gap="xs">
-            <Text color="subtle">│</Text>
-            <Text color="subtle">Cache</Text>
-            <Text bold color={ring.isCold ? 'subtle' : ring.fraction < 0.15 ? 'error' : ring.fraction < 0.4 ? 'warning' : 'success'}>
-              {ring.isCold ? 'kalt' : `● ${ring.label}`}
-            </Text>
-          </Box>
-        ) : null}
+        <Text color="subtle">│</Text>
         {toggle}
       </Box>
     )
