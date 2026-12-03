@@ -102,7 +102,7 @@ function esc(t: string): string {
   return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-const SVG_W = 640
+const SVG_W = 590
 const SVG_H = 30
 const RING_W = 70
 const SEP_GAP = 22
@@ -340,11 +340,11 @@ export const register: Register = on => {
         .filter(Boolean)
         .join(', ')
       return (
-        <Box flexDirection="row" alignItems="center" gap="sm" paddingX={1}>
-          <Box flexGrow={1} flexShrink={1} minWidth={0}>
-            <Svg source={bandSvg(meters, null, kw.isOn)} alt={alt} />
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="sm" paddingX={1}>
+          <Box flexShrink={0}>
+            <Svg source={bandSvg(meters, null, kw.isOn)} alt={alt} width={SVG_W} height={SVG_H} />
           </Box>
-          <Box flexShrink={0} minWidth={96} justifyContent="center">
+          <Box flexShrink={0} justifyContent="center">
             {toggle}
           </Box>
         </Box>
