@@ -1,7 +1,7 @@
 {
   "name": "limit-band",
-  "version": "0.1.0",
-  "description": "Leiste über dem Eingabefeld: Kontextfüllung und Nutzungslimits (5 Std., Woche)",
+  "version": "0.2.0",
+  "description": "Leiste über dem Eingabefeld: Cache-Countdown mit Warmhalte-Modus, Kontextfüllung und Nutzungslimits",
   "types": "./types/index.d.ts",
   "license": "MIT",
   "author": {

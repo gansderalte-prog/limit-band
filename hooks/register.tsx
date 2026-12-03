@@ -1,15 +1,20 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Limit, Snapshot } from '../types'
+import type { KeepWarm, Limit, Snapshot } from '../types'
 
 const snapshot = atom({ plugin: 'limit-band', key: 'snapshot' } as const, null)
+const nowAtom = atom({ plugin: 'limit-band', key: 'now' } as const, 0)
+const keepWarm = atom({ plugin: 'limit-band', key: 'keepWarm' } as const, { isOn: false, pokes: 0 })
 
-const NAMES: Record<string, string> = {
-  five_hour: '5 Std.',
-  seven_day: 'Woche',
-  spend_limit: 'Ausgaben',
-}
+/** Wie lange vor dem Ablauf der Warmhalte-Modus anstupst. */
+const POKE_BEFORE_MS = 90_000
+/** Höchstens so viele Anstupser hintereinander ohne eigene Nachricht (≈ 8 Std. bei 1-Std.-Cache). */
+const MAX_POKES = 8
+const POKE_TEXT = 'Cache warm halten – bitte nur mit „ok“ antworten, nichts weiter tun.'
+
+const NAMES: Record<string, string> = { five_hour: '5 Std.', seven_day: 'Woche', spend_limit: 'Ausgaben' }
+const SEGMENTS: Record<string, number> = { five_hour: 5, seven_day: 7 }
 
 function tokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
@@ -23,32 +28,51 @@ function colorFor(percent: number): 'error' | 'warning' | 'success' {
   return 'success'
 }
 
-const BAR = 14
-
-function filled(percent: number): number {
-  return Math.max(0, Math.min(BAR, Math.round((percent / 100) * BAR)))
-}
-
 function resetTime(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (isNaN(d.getTime())) return ''
   const now = new Date()
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  const sameDay = d.toDateString() === now.toDateString()
-  return sameDay ? ` bis ${hm}` : ` bis ${d.getDate()}.${d.getMonth() + 1}. ${hm}`
+  return d.toDateString() === now.toDateString() ? `bis ${hm}` : `bis ${d.getDate()}.${d.getMonth() + 1}. ${hm}`
 }
 
-function toSnapshot(ctx: { tokens?: number; window: number; percent?: number }, limits: Limit[]): Snapshot {
+function toSnapshot(
+  ctx: { tokens?: number; window: number; percent?: number },
+  limits: Limit[],
+  pc?: { expiresAt?: number; ttl: '5m' | '1h'; isWarm: boolean },
+): Snapshot {
   return {
     contextTokens: ctx.tokens,
     contextWindow: ctx.window,
     contextPercent: ctx.percent,
     limits: limits.map(l => ({ kind: l.kind, percentUsed: l.percentUsed, resetsAt: l.resetsAt })),
+    cache: pc ? { expiresAt: pc.expiresAt, ttlMs: pc.ttl === '1h' ? 3_600_000 : 300_000, isWarm: pc.isWarm } : undefined,
   }
 }
 
-type Meter = { key: string; label: string; percent: number; value: string; hint: string }
+// ---------- Cache-Ring ----------
+
+type Ring = { left: number; fraction: number; color: string; label: string; isCold: boolean }
+
+/** Farbton von Grün (viel Zeit) über Gelb nach Rot (kurz vor kalt). */
+function ringColor(fraction: number): string {
+  const hue = Math.round(Math.max(0, Math.min(1, (fraction - 0.04) / 0.6)) * 130)
+  return `hsl(${hue}, 72%, 52%)`
+}
+
+function ringFor(cache: Snapshot['cache'], now: number): Ring | null {
+  if (!cache) return null
+  const left = cache.expiresAt === undefined ? 0 : Math.max(0, cache.expiresAt - now)
+  if (left <= 0) return { left: 0, fraction: 0, color: '#8c959f', label: 'kalt', isCold: true }
+  const fraction = Math.min(1, left / cache.ttlMs)
+  const label = left >= 60_000 ? `${Math.ceil(left / 60_000)}m` : `${Math.ceil(left / 1000)}s`
+  return { left, fraction, color: ringColor(fraction), label, isCold: false }
+}
+
+// ---------- SVG ----------
+
+type Meter = { key: string; label: string; percent: number; value: string; hint: string; segments: number }
 
 const GRADIENTS: Record<'success' | 'warning' | 'error', [string, string]> = {
   success: ['#2ea043', '#56d364'],
@@ -62,50 +86,182 @@ function esc(t: string): string {
 
 const SVG_W = 760
 const SVG_H = 44
+const RING_W = 74
+const SEP_GAP = 22
 
-function meterSvg(meters: Meter[]): string {
-  const gap = 36
-  const col = (SVG_W - gap * (meters.length - 1)) / meters.length
+function barSvg(width: number, percent: number, segments: number, color: keyof typeof GRADIENTS): string {
+  const p = Math.max(0, Math.min(100, percent)) / 100
+  if (segments <= 1) {
+    const w = p <= 0 ? 0 : Math.max(8, width * p)
+    return (
+      `<rect x="0" y="25" width="${width.toFixed(1)}" height="8" rx="4" class="t"/>` +
+      (w > 0 ? `<rect x="0" y="25" width="${w.toFixed(1)}" height="8" rx="4" fill="url(#g-${color})"/>` : '')
+    )
+  }
+  const gap = 3
+  const seg = (width - gap * (segments - 1)) / segments
+  let out = ''
+  for (let i = 0; i < segments; i++) {
+    const x = i * (seg + gap)
+    const f = Math.max(0, Math.min(1, p * segments - i))
+    out += `<rect x="${x.toFixed(1)}" y="25" width="${seg.toFixed(1)}" height="8" rx="3" class="t"/>`
+    if (f > 0) {
+      const w = Math.max(6, seg * f)
+      out += `<rect x="${x.toFixed(1)}" y="25" width="${w.toFixed(1)}" height="8" rx="3" fill="url(#g-${color})"/>`
+    }
+  }
+  return out
+}
+
+function ringSvg(ring: Ring, isKeepWarm: boolean): string {
+  const r = 15
+  const cx = 19
+  const cy = 22
+  const c = 2 * Math.PI * r
+  const dash = (c * ring.fraction).toFixed(2)
+  return (
+    `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke-width="4" class="rt"/>` +
+    (ring.isCold
+      ? ''
+      : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${ring.color}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${dash} ${c.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>`) +
+    `<text x="${cx}" y="${cy + 4}" text-anchor="middle" class="rl"${ring.isCold ? '' : ` style="fill:${ring.color}"`}>${esc(ring.label)}</text>` +
+    `<text x="44" y="19" class="l">Cache</text>` +
+    `<text x="44" y="33" class="h">${isKeepWarm ? 'warm ☕' : ring.isCold ? 'neu' : 'aktiv'}</text>`
+  )
+}
+
+function bandSvg(meters: Meter[], ring: Ring | null, isKeepWarm: boolean): string {
+  const startX = ring ? RING_W + SEP_GAP : 0
+  const n = meters.length
+  const col = (SVG_W - startX - SEP_GAP * 2 * (n - 1)) / n
   const defs = (Object.keys(GRADIENTS) as (keyof typeof GRADIENTS)[])
     .map(k => `<linearGradient id="g-${k}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${GRADIENTS[k][0]}"/><stop offset="1" stop-color="${GRADIENTS[k][1]}"/></linearGradient>`)
     .join('')
-  const body = meters
-    .map((m, i) => {
-      const x = i * (col + gap)
-      const p = Math.max(0, Math.min(100, m.percent))
-      const w = p <= 0 ? 0 : Math.max(8, (col * p) / 100)
-      const c = colorFor(m.percent)
-      const valueClass = m.percent >= 70 ? `v ${c}` : 'v'
-      return (
-        `<g transform="translate(${x.toFixed(1)},0)">` +
-        `<text x="0" y="15" class="l">${esc(m.label)}` +
-        (m.hint ? `<tspan class="h" dx="8">${esc(m.hint)}</tspan>` : '') +
-        `</text>` +
-        `<text x="${col.toFixed(1)}" y="15" text-anchor="end" class="${valueClass}">${esc(m.value)}</text>` +
-        `<rect x="0" y="25" width="${col.toFixed(1)}" height="8" rx="4" class="t"/>` +
-        (w > 0 ? `<rect x="0" y="25" width="${w.toFixed(1)}" height="8" rx="4" fill="url(#g-${c})"/>` : '') +
-        `</g>`
-      )
-    })
-    .join('')
+  let body = ''
+  if (ring) {
+    body += ringSvg(ring, isKeepWarm)
+    body += `<line x1="${RING_W + SEP_GAP / 2}" y1="9" x2="${RING_W + SEP_GAP / 2}" y2="35" class="s"/>`
+  }
+  meters.forEach((m, i) => {
+    const x = startX + i * (col + SEP_GAP * 2)
+    if (i > 0) {
+      const sx = x - SEP_GAP
+      body += `<line x1="${sx.toFixed(1)}" y1="9" x2="${sx.toFixed(1)}" y2="35" class="s"/>`
+    }
+    const c = colorFor(m.percent)
+    body +=
+      `<g transform="translate(${x.toFixed(1)},0)">` +
+      `<text x="0" y="15" class="l">${esc(m.label)}` +
+      (m.hint ? `<tspan class="h" dx="8">${esc(m.hint)}</tspan>` : '') +
+      `</text>` +
+      `<text x="${col.toFixed(1)}" y="15" text-anchor="end" class="${m.percent >= 70 ? `v ${c}` : 'v'}">${esc(m.value)}</text>` +
+      barSvg(col, m.percent, m.segments, c) +
+      `</g>`
+  })
   const style =
     `text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;font-size:12.5px}` +
-    `.l{fill:#57606a;font-weight:500}.h{fill:#8c959f;font-weight:400}.v{fill:#1f2328;font-weight:650}` +
-    `.t{fill:#8c959f;fill-opacity:.22}.warning{fill:#9a6700}.error{fill:#cf222e}` +
-    `@media (prefers-color-scheme:dark){.l{fill:#b1bac4}.h{fill:#7d8590}.v{fill:#e6edf3}.t{fill:#ffffff;fill-opacity:.09}.warning{fill:#e3b341}.error{fill:#ff7b72}}`
+    `.l{fill:#57606a;font-weight:500}.h{fill:#8c959f;font-weight:400;font-size:11.5px}.v{fill:#1f2328;font-weight:650}` +
+    `.rl{fill:#57606a;font-weight:650;font-size:10.5px}.rt{stroke:#8c959f;stroke-opacity:.22}` +
+    `.t{fill:#8c959f;fill-opacity:.22}.s{stroke:#8c959f;stroke-opacity:.35;stroke-width:1}.warning{fill:#9a6700}.error{fill:#cf222e}` +
+    `@media (prefers-color-scheme:dark){.l{fill:#b1bac4}.h{fill:#7d8590}.v{fill:#e6edf3}.rl{fill:#b1bac4}.rt{stroke:#ffffff;stroke-opacity:.1}` +
+    `.t{fill:#ffffff;fill-opacity:.09}.s{stroke:#ffffff;stroke-opacity:.18}.warning{fill:#e3b341}.error{fill:#ff7b72}}`
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SVG_W} ${SVG_H}" width="${SVG_W}" height="${SVG_H}"><defs>${defs}<style>${style}</style></defs>${body}</svg>`
+}
+
+// ---------- Terminal ----------
+
+const BAR = 14
+
+function termBar(percent: number, segments: number): { filled: string; empty: string } {
+  const p = Math.max(0, Math.min(100, percent)) / 100
+  if (segments <= 1) {
+    const n = Math.round(p * BAR)
+    return { filled: '█'.repeat(n), empty: '░'.repeat(BAR - n) }
+  }
+  const per = Math.max(2, Math.floor(BAR / segments))
+  const total = per * segments
+  const n = Math.round(p * total)
+  let filled = ''
+  let empty = ''
+  for (let i = 0; i < total; i++) {
+    const ch = i < n ? '█' : '░'
+    const sep = i > 0 && i % per === 0 ? ' ' : ''
+    if (i < n) filled += sep + ch
+    else empty += sep + ch
+  }
+  return { filled, empty }
+}
+
+// ---------- Hooks ----------
+
+let ticker: Timer | undefined
+let pokeTimer: Timer | undefined
+
+async function refresh($: EngineInterface) {
+  const u = await $.session.usage()
+  await update($, snapshot, () => toSnapshot(u.context, u.rateLimits, u.promptCache))
+  return u
+}
+
+/** Stellt den Warmhalte-Wecker passend zum aktuellen Cache-Ablauf. */
+async function arm($: EngineInterface) {
+  pokeTimer?.cancel()
+  pokeTimer = undefined
+  const kw: KeepWarm = await read($, keepWarm)
+  if (!kw.isOn) return
+  const u = await $.session.usage()
+  const at: number | undefined = u.promptCache?.expiresAt
+  if (at === undefined) return
+  const left = at - (await $.clock.now())
+  if (left <= 0) return
+  const wait = Math.max(1_000, left - POKE_BEFORE_MS)
+  pokeTimer = $.clock.after(wait, () => void poke($))
+}
+
+async function poke($: EngineInterface) {
+  const kw: KeepWarm = await read($, keepWarm)
+  if (!kw.isOn) return
+  const u = await $.session.usage()
+  const at: number | undefined = u.promptCache?.expiresAt
+  const left = at === undefined ? 0 : at - (await $.clock.now())
+  // Inzwischen hat etwas den Cache erneuert: Wecker neu stellen.
+  if (left > POKE_BEFORE_MS + 5_000) return arm($)
+  if (left <= 0) {
+    $.ui.toast('Cache ist schon kalt – Warmhalten pausiert bis zur nächsten Nachricht.')
+    return
+  }
+  if (kw.pokes >= MAX_POKES) {
+    await update($, keepWarm, v => ({ ...v, isOn: false }))
+    $.ui.toast(`Warmhalten nach ${MAX_POKES} Anstupsern ohne deine Nachricht ausgeschaltet.`)
+    return
+  }
+  await update($, keepWarm, v => ({ ...v, pokes: v.pokes + 1 }))
+  void $.prompt.submit({ text: POKE_TEXT })
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    const u = await $.session.usage()
-    await update($, snapshot, () => toSnapshot(u.context, u.rateLimits))
+    const t0 = await $.clock.now()
+    await update($, nowAtom, () => t0)
+    await refresh($)
+    ticker?.cancel()
+    ticker = $.clock.every(15_000, () => void $.clock.now().then((t: number) => update($, nowAtom, () => t)))
+    await arm($)
     return result
   })
 
   on('session.measure', async ($, e, next) => {
-    await update($, snapshot, () => toSnapshot(e.context, e.rateLimits))
+    await update($, snapshot, () => toSnapshot(e.context, e.rateLimits, e.promptCache))
+    const t1 = await $.clock.now()
+    await update($, nowAtom, () => t1)
+    if (e.changed.includes('promptCache')) await arm($)
+    return next(e)
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    // Eine echte Nachricht von dir setzt den Zähler zurück.
+    if (e.origin.kind !== 'plugin') await update($, keepWarm, v => (v.pokes === 0 ? v : { ...v, pokes: 0 }))
     return next(e)
   })
 
@@ -113,54 +269,86 @@ export const register: Register = on => {
     const snap = await read($, snapshot)
     if (e.props.hasSurvey || snap === null) return next(e)
 
-    const { Box, Text } = $.ui.resolve(e)
-    const ctxPct = snap.contextPercent ?? (snap.contextTokens !== undefined ? (snap.contextTokens / snap.contextWindow) * 100 : 0)
-    const ctxHint =
-      snap.contextTokens !== undefined
-        ? `${tokens(snap.contextTokens)} von ${tokens(snap.contextWindow)}`
-        : `von ${tokens(snap.contextWindow)}`
+    const now = (await read($, nowAtom)) || (await $.clock.now())
+    const kw = await read($, keepWarm)
+    const ring = ringFor(snap.cache, now)
 
+    const ctxPct = snap.contextPercent ?? (snap.contextTokens !== undefined ? (snap.contextTokens / snap.contextWindow) * 100 : 0)
+    const ctxHint = snap.contextTokens !== undefined ? `${tokens(snap.contextTokens)} von ${tokens(snap.contextWindow)}` : `von ${tokens(snap.contextWindow)}`
     const meters: Meter[] = [
-      { key: 'ctx', label: 'Kontext', percent: ctxPct, value: `${Math.round(ctxPct)}%`, hint: ctxHint },
+      { key: 'ctx', label: 'Kontext', percent: ctxPct, value: `${Math.round(ctxPct)}%`, hint: ctxHint, segments: 1 },
       ...snap.limits.map(l => ({
         key: l.kind,
         label: NAMES[l.kind] ?? l.kind,
         percent: l.percentUsed,
         value: `${Math.round(l.percentUsed)}%`,
-        hint: resetTime(l.resetsAt).trim(),
+        hint: resetTime(l.resetsAt),
+        segments: SEGMENTS[l.kind] ?? 1,
       })),
     ]
 
+    const { Box, Text, Button } = $.ui.resolve(e)
+
+    const toggle = (
+      <Button
+        key="keep-warm"
+        label={kw.isOn ? '☕ Warmhalten: an' : 'Warmhalten: aus'}
+        variant={kw.isOn ? 'primary' : 'secondary'}
+        onPress={async () => {
+          const isOn = !(await read($, keepWarm)).isOn
+          await update($, keepWarm, () => ({ isOn, pokes: 0 }))
+          $.ui.toast(
+            isOn
+              ? 'Warmhalten an: Kurz vor Ablauf schicke ich eine Mini-Nachricht, damit der Cache warm bleibt.'
+              : 'Warmhalten aus.',
+          )
+          await arm($)
+        }}
+      />
+    )
+
     if (e.surface !== 'terminal') {
       const { Svg } = $.ui.resolve(e)
-      const alt = meters.map(m => `${m.label} ${m.value}${m.hint ? ` (${m.hint})` : ''}`).join(', ')
+      const alt = [
+        ring ? `Cache ${ring.isCold ? 'kalt' : `noch ${ring.label}`}` : '',
+        ...meters.map(m => `${m.label} ${m.value}${m.hint ? ` (${m.hint})` : ''}`),
+      ]
+        .filter(Boolean)
+        .join(', ')
       return (
-        <Box paddingX={1} paddingY="xs">
-          <Svg source={meterSvg(meters)} alt={alt} />
+        <Box flexDirection="row" alignItems="center" gap="sm" paddingX={1} paddingY="xs">
+          <Svg source={bandSvg(meters, ring, kw.isOn)} alt={alt} />
+          {toggle}
         </Box>
       )
     }
 
     return (
       <Box flexDirection="row" flexWrap="wrap" columnGap="lg" paddingX={1}>
-        {meters.map(m => {
-          const n = filled(m.percent)
+        {ring ? (
+          <Box key="cache" flexDirection="row" gap="xs">
+            <Text color="subtle">Cache</Text>
+            <Text bold color={ring.isCold ? 'subtle' : ring.fraction < 0.15 ? 'error' : ring.fraction < 0.4 ? 'warning' : 'success'}>
+              {ring.isCold ? 'kalt' : `● ${ring.label}`}
+            </Text>
+            <Text color="subtle">│</Text>
+          </Box>
+        ) : null}
+        {meters.map((m, i) => {
+          const b = termBar(m.percent, m.segments)
           const color = colorFor(m.percent)
           return (
-            <Box key={m.key} flexDirection="row" alignItems="center" gap="xs">
+            <Box key={m.key} flexDirection="row" gap="xs">
+              {i > 0 ? <Text color="subtle">│</Text> : null}
               <Text color="subtle">{m.label}</Text>
-              <Box width={BAR} height={1} backgroundColor="promptBorder" overflow="hidden">
-                {n > 0 ? (
-                  <Box width={n} height={1} backgroundColor={color}>
-                    <Text>{' '.repeat(n)}</Text>
-                  </Box>
-                ) : null}
-              </Box>
+              <Text color={color}>{b.filled}</Text>
+              <Text dimColor>{b.empty}</Text>
               <Text bold color={m.percent >= 70 ? color : 'text'}>{m.value}</Text>
               {m.hint ? <Text color="subtle">{m.hint}</Text> : null}
             </Box>
           )
         })}
+        {toggle}
       </Box>
     )
   })
