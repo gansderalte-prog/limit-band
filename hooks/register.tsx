@@ -102,7 +102,7 @@ function esc(t: string): string {
   return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-const SVG_W = 760
+const SVG_W = 640
 const SVG_H = 30
 const RING_W = 70
 const SEP_GAP = 22
@@ -313,7 +313,7 @@ export const register: Register = on => {
     const toggle = (
       <Button
         key="keep-warm"
-        plain
+        variant={kw.isOn ? 'primary' : 'secondary'}
         onPress={async () => {
           const isOn = !(await read($, keepWarm)).isOn
           await update($, keepWarm, () => ({ isOn, pokes: 0 }))
@@ -341,9 +341,12 @@ export const register: Register = on => {
         .join(', ')
       return (
         <Box flexDirection="row" alignItems="center" gap="sm" paddingX={1}>
-          <Svg source={bandSvg(meters, null, kw.isOn)} alt={alt} />
-          <Text color="subtle">│</Text>
-          {toggle}
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            <Svg source={bandSvg(meters, null, kw.isOn)} alt={alt} />
+          </Box>
+          <Box flexShrink={0} minWidth={96} justifyContent="center">
+            {toggle}
+          </Box>
         </Box>
       )
     }
