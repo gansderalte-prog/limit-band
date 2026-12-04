@@ -14,6 +14,7 @@ const MAX_POKES = 8
 const POKE_TEXT = 'Cache warm halten – bitte nur mit „ok“ antworten, nichts weiter tun.'
 
 const NAMES: Record<string, string> = { five_hour: '5 Std.', seven_day: 'Woche', spend_limit: 'Ausgaben' }
+const URGENT_MS = 5 * 60_000
 const FIXED_KINDS = ['five_hour', 'seven_day']
 const SEGMENTS: Record<string, number> = { five_hour: 5, seven_day: 7 }
 
@@ -91,12 +92,20 @@ function pie(ring: Ring): string {
 
 // ---------- SVG ----------
 
-type Meter = { key: string; label: string; percent: number; value: string; hint: string; segments: number }
+type Meter = { key: string; label: string; percent: number; value: string; hint: string; segments: number; pace?: number }
 
-const GRADIENTS: Record<'success' | 'warning' | 'error', [string, string]> = {
-  success: ['#2ea043', '#56d364'],
-  warning: ['#d29922', '#f2cc60'],
-  error: ['#da3633', '#ff7b72'],
+type Tone = 'success' | 'warning' | 'error'
+
+/** Wie lang ein Limit-Fenster ist – für die Tempo-Marke (wie weit die Zeit schon gelaufen ist). */
+const WINDOW_MS: Record<string, number> = { five_hour: 5 * 3_600_000, seven_day: 7 * 86_400_000 }
+
+function paceFor(kind: string, resetsAt: string | undefined, now: number): number | undefined {
+  const len = WINDOW_MS[kind]
+  if (!len || !resetsAt) return undefined
+  const end = new Date(resetsAt).getTime()
+  if (isNaN(end)) return undefined
+  const f = 1 - (end - now) / len
+  return f > 0 && f < 1 ? f : undefined
 }
 
 function esc(t: string): string {
@@ -108,26 +117,29 @@ const SVG_H = 30
 const RING_W = 70
 const SEP_GAP = 22
 
-function barSvg(width: number, percent: number, segments: number, color: keyof typeof GRADIENTS): string {
+const BAR_Y = 20
+const BAR_H = 5
+
+function barSvg(width: number, percent: number, segments: number, tone: Tone, pace?: number): string {
   const p = Math.max(0, Math.min(100, percent)) / 100
-  if (segments <= 1) {
-    const w = p <= 0 ? 0 : Math.max(8, width * p)
-    return (
-      `<rect x="0" y="20" width="${width.toFixed(1)}" height="6" rx="3" class="t"/>` +
-      (w > 0 ? `<rect x="0" y="20" width="${w.toFixed(1)}" height="6" rx="3" fill="url(#g-${color})"/>` : '')
-    )
-  }
-  const gap = 3
-  const seg = (width - gap * (segments - 1)) / segments
+  const n = Math.max(1, segments)
+  const gap = n > 1 ? 2.5 : 0
+  const seg = (width - gap * (n - 1)) / n
+  const r = BAR_H / 2
   let out = ''
-  for (let i = 0; i < segments; i++) {
+  for (let i = 0; i < n; i++) {
     const x = i * (seg + gap)
-    const f = Math.max(0, Math.min(1, p * segments - i))
-    out += `<rect x="${x.toFixed(1)}" y="20" width="${seg.toFixed(1)}" height="6" rx="3" class="t"/>`
+    const f = Math.max(0, Math.min(1, p * n - i))
+    out += `<rect x="${x.toFixed(1)}" y="${BAR_Y}" width="${seg.toFixed(1)}" height="${BAR_H}" rx="${r}" class="t"/>`
     if (f > 0) {
-      const w = Math.max(6, seg * f)
-      out += `<rect x="${x.toFixed(1)}" y="20" width="${w.toFixed(1)}" height="6" rx="3" fill="url(#g-${color})"/>`
+      const w = Math.max(BAR_H, seg * f)
+      out += `<rect x="${x.toFixed(1)}" y="${BAR_Y}" width="${w.toFixed(1)}" height="${BAR_H}" rx="${r}" class="f ${tone}"/>`
     }
+  }
+  if (pace !== undefined) {
+    // Tempo-Marke: so viel dürfte verbraucht sein, wenn du gleichmäßig arbeitest.
+    const px = Math.max(1, Math.min(width - 1, width * pace))
+    out += `<rect x="${(px - 1).toFixed(1)}" y="${BAR_Y - 3}" width="2" height="${BAR_H + 6}" rx="1" class="m"/>`
   }
   return out
 }
@@ -155,9 +167,6 @@ function bandSvg(meters: Meter[], ring: Ring | null, isKeepWarm: boolean): strin
   const n = meters.length
   const col = (endX - SEP_GAP * 2 * (n - 1)) / n
   const startX = 0 as number
-  const defs = (Object.keys(GRADIENTS) as (keyof typeof GRADIENTS)[])
-    .map(k => `<linearGradient id="g-${k}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${GRADIENTS[k][0]}"/><stop offset="1" stop-color="${GRADIENTS[k][1]}"/></linearGradient>`)
-    .join('')
   let body = ''
   if (ring) {
     body += `<line x1="${ringX - SEP_GAP / 2}" y1="5" x2="${ringX - SEP_GAP / 2}" y2="26" class="s"/>`
@@ -176,17 +185,21 @@ function bandSvg(meters: Meter[], ring: Ring | null, isKeepWarm: boolean): strin
       (m.hint ? `<tspan class="h" dx="8">${esc(m.hint)}</tspan>` : '') +
       `</text>` +
       `<text x="${col.toFixed(1)}" y="12" text-anchor="end" class="${m.percent >= 70 ? `v ${c}` : 'v'}">${esc(m.value)}</text>` +
-      barSvg(col, m.percent, m.segments, c) +
+      barSvg(col, m.percent, m.segments, c, m.pace) +
       `</g>`
   })
+  // Ruhige, flache Farben statt Verläufen; Ziffern in fester Breite, damit nichts zittert.
   const style =
-    `text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;font-size:12px}` +
-    `.l{fill:#57606a;font-weight:500}.h{fill:#8c959f;font-weight:400;font-size:11.5px}.v{fill:#1f2328;font-weight:650}` +
-    `.rl{fill:#57606a;font-weight:650;font-size:8.5px}.rt{stroke:#8c959f;stroke-opacity:.22}` +
-    `.t{fill:#8c959f;fill-opacity:.22}.s{stroke:#8c959f;stroke-opacity:.35;stroke-width:1}.warning{fill:#9a6700}.error{fill:#cf222e}` +
-    `@media (prefers-color-scheme:dark){.l{fill:#b1bac4}.h{fill:#7d8590}.v{fill:#e6edf3}.rl{fill:#b1bac4}.rt{stroke:#ffffff;stroke-opacity:.1}` +
-    `.t{fill:#ffffff;fill-opacity:.09}.s{stroke:#ffffff;stroke-opacity:.18}.warning{fill:#e3b341}.error{fill:#ff7b72}}`
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SVG_W} ${SVG_H}" width="${SVG_W}" height="${SVG_H}"><defs>${defs}<style>${style}</style></defs>${body}</svg>`
+    `text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",Roboto,sans-serif;font-size:12px;font-variant-numeric:tabular-nums}` +
+    `.l{fill:#4a5361;font-weight:550}.h{fill:#7f8794;font-weight:400;font-size:11px}.v{fill:#1d232b;font-weight:640}` +
+    `.t{fill:#7f8794;fill-opacity:.16}.s{stroke:#7f8794;stroke-opacity:.28;stroke-width:1}.m{fill:#1d232b;fill-opacity:.55}` +
+    `.f.success{fill:#2f8f7f}.f.warning{fill:#c08419}.f.error{fill:#cc4536}.v.warning{fill:#9a6a10}.v.error{fill:#b8382a}` +
+    `.rl{fill:#4a5361;font-weight:650;font-size:8.5px}.rt{stroke:#7f8794;stroke-opacity:.2}` +
+    `@media (prefers-color-scheme:dark){.l{fill:#b4bcc7}.h{fill:#848d99}.v{fill:#eef1f4}` +
+    `.t{fill:#ffffff;fill-opacity:.08}.s{stroke:#ffffff;stroke-opacity:.14}.m{fill:#eef1f4;fill-opacity:.6}` +
+    `.f.success{fill:#4fb8a5}.f.warning{fill:#e5aa3c}.f.error{fill:#f0705f}.v.warning{fill:#e5aa3c}.v.error{fill:#f0705f}` +
+    `.rl{fill:#b4bcc7}.rt{stroke:#ffffff;stroke-opacity:.1}}`
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SVG_W} ${SVG_H}" width="${SVG_W}" height="${SVG_H}"><defs><style>${style}</style></defs>${body}</svg>`
 }
 
 // ---------- Terminal ----------
@@ -309,6 +322,7 @@ export const register: Register = on => {
     const ctxHint = !hasCtx ? '' : snap.contextTokens !== undefined ? `${tokens(snap.contextTokens)} von ${tokens(snap.contextWindow)}` : `von ${tokens(snap.contextWindow)}`
     const limitMeter = (kind: string): Meter => {
       const l = snap.limits.find(x => x.kind === kind)
+      const pace = l ? paceFor(kind, l.resetsAt, now) : undefined
       return {
         key: kind,
         label: NAMES[kind] ?? kind,
@@ -316,6 +330,7 @@ export const register: Register = on => {
         value: l ? `${Math.round(l.percentUsed)}%` : '–',
         hint: l ? resetTime(l.resetsAt) : '',
         segments: SEGMENTS[kind] ?? 1,
+        pace,
       }
     }
     // Feste Spalten: Kontext, 5 Std., Woche – so springt das Layout nicht, wenn ein Wert kurz fehlt.
@@ -329,10 +344,13 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
 
     const cacheColor = ring && !ring.isCold ? ring.color : '#8c959f'
+    // Zurückhaltend: nur der Kreis. Die Restzeit erscheint erst in den letzten 5 Minuten.
+    const isUrgent = !!ring && !ring.isCold && ring.left <= URGENT_MS
     const toggle = (
       <Button
         key="keep-warm"
-        variant={kw.isOn ? 'primary' : 'secondary'}
+        variant="secondary"
+        dimColor={!isUrgent}
         onPress={async () => {
           const isOn = !(await read($, keepWarm)).isOn
           await update($, keepWarm, () => ({ isOn, pokes: 0 }))
@@ -344,8 +362,9 @@ export const register: Register = on => {
           await arm($)
         }}
       >
-        <Text color={cacheColor}>{ring ? pie(ring) : '○'}</Text>{' '}
-        <Text bold color={cacheColor}>{(ring ? (ring.isCold ? 'kalt' : ring.label) : 'kalt').padStart(4, '\u2007')}</Text>
+        <Text color={cacheColor}>{ring ? pie(ring) : '○'}</Text>
+        {isUrgent ? ' ' : ''}
+        {isUrgent ? <Text bold color={cacheColor}>{ring!.label}</Text> : ''}
         {kw.isOn ? ' ☕' : ''}
       </Button>
     )
@@ -363,7 +382,7 @@ export const register: Register = on => {
           <Box flexShrink={0}>
             <Svg source={bandSvg(meters, null, kw.isOn)} alt={alt} width={SVG_W} height={SVG_H} />
           </Box>
-          <Box flexShrink={0} justifyContent="center">
+          <Box flexGrow={1} flexDirection="row" justifyContent="flex-end" alignItems="center">
             {toggle}
           </Box>
         </Box>

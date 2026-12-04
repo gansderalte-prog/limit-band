@@ -26,7 +26,7 @@ test('Leiste mit Cache-Ring, Segmenten und Warmhalte-Knopf', async ($, on) => {
 
   const term = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
   expect((await term.find({ type: 'Text', text: /^41%$/ }))?.text).toBe('41%')
-  expect((await term.find({ type: 'Text', text: /42m$/ }))?.text?.trim()).toBe('42m')
+  expect(await term.find({ type: 'Text', text: /42m/ })).toBeFalsy()
   await term.unmount()
 
   for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
@@ -36,7 +36,7 @@ test('Leiste mit Cache-Ring, Segmenten und Warmhalte-Knopf', async ($, on) => {
     expect(src).toContain('Kontext')
     expect(src).toContain('76%')
     expect(await ui.find({ type: 'Button', key: 'keep-warm' } as any)).toBeTruthy()
-    expect((await ui.find({ type: 'Text', text: /42m$/ }))?.text?.trim()).toBe('42m')
+    expect(await ui.find({ type: 'Text', text: /42m/ })).toBeFalsy()
     await ui.unmount()
   }
 })
@@ -53,5 +53,16 @@ test('Leiste bleibt sichtbar, bevor die ersten Werte da sind', async ($, on) => 
   expect(src).toContain('Kontext')
   expect(src).toContain('Woche')
   expect(await ui.find({ type: 'Button', key: 'keep-warm' } as any)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('Restzeit erscheint erst in den letzten 5 Minuten', async ($, on) => {
+  on('state.get', (_, e: any) => {
+    if (e.key === 'snapshot') return { value: { value: { ...SNAP, cache: { ...SNAP.cache, expiresAt: 1_000_000 + 4 * 60_000 } }, version: 1 } }
+    if (e.key === 'now') return { value: { value: 1_000_000, version: 1 } }
+    return { value: { value: { isOn: false, pokes: 0 }, version: 1 } }
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  expect((await ui.find({ type: 'Text', text: /^4m$/ }))?.text).toBe('4m')
   await ui.unmount()
 })
