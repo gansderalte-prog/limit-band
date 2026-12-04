@@ -59,10 +59,11 @@ type Ring = { left: number; fraction: number; color: string; label: string; isCo
 
 /** Farbton von Grün (viel Zeit) über Gelb nach Rot (kurz vor kalt). */
 function ringColor(fraction: number): string {
-  const h = Math.max(0, Math.min(1, (fraction - 0.04) / 0.6)) * 130
-  // HSL(h, 72%, 52%) -> Hex
-  const sat = 0.72
-  const l = 0.52
+  // t = 1: frisch (sanftes Pastell-Mint), t = 0: kurz vor Ablauf (kräftiges Rot)
+  const t = Math.max(0, Math.min(1, (fraction - 0.04) / 0.6))
+  const h = t * 145
+  const sat = 0.72 - 0.34 * t
+  const l = 0.55 + 0.12 * t
   const k = (n: number) => (n + h / 30) % 12
   const a = sat * Math.min(l, 1 - l)
   const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))
