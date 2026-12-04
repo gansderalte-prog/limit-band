@@ -14,6 +14,7 @@ const MAX_POKES = 8
 const POKE_TEXT = 'Cache warm halten – bitte nur mit „ok“ antworten, nichts weiter tun.'
 
 const NAMES: Record<string, string> = { five_hour: '5 Std.', seven_day: 'Woche', spend_limit: 'Ausgaben' }
+const FIXED_KINDS = ['five_hour', 'seven_day']
 const SEGMENTS: Record<string, number> = { five_hour: 5, seven_day: 7 }
 
 function tokens(n: number): string {
@@ -217,9 +218,19 @@ function termBar(percent: number, segments: number): { filled: string; empty: st
 let ticker: Timer | undefined
 let pokeTimer: Timer | undefined
 
+/** Neue Messung übernehmen, aber fehlende Werte (Limits, Cache) von der letzten behalten, damit nichts verschwindet. */
+function merge(prev: Snapshot | null, next: Snapshot): Snapshot {
+  if (!prev) return next
+  return {
+    ...next,
+    limits: next.limits.length ? next.limits : prev.limits,
+    cache: next.cache ?? prev.cache,
+  }
+}
+
 async function refresh($: EngineInterface) {
   const u = await $.session.usage()
-  await update($, snapshot, () => toSnapshot(u.context, u.rateLimits, u.promptCache))
+  await update($, snapshot, prev => merge(prev, toSnapshot(u.context, u.rateLimits, u.promptCache)))
   return u
 }
 
@@ -272,7 +283,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    await update($, snapshot, () => toSnapshot(e.context, e.rateLimits, e.promptCache))
+    await update($, snapshot, prev => merge(prev, toSnapshot(e.context, e.rateLimits, e.promptCache)))
     const t1 = await $.clock.now()
     await update($, nowAtom, () => t1)
     if (e.changed.includes('promptCache')) await arm($)
@@ -286,25 +297,33 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const snap = await read($, snapshot)
-    if (e.props.hasSurvey || snap === null) return next(e)
+    if (e.props.hasSurvey) return next(e)
+    const snap: Snapshot = (await read($, snapshot)) ?? { contextWindow: 0, limits: [] }
 
     const now = (await read($, nowAtom)) || (await $.clock.now())
     const kw = await read($, keepWarm)
     const ring = ringFor(snap.cache, now)
 
-    const ctxPct = snap.contextPercent ?? (snap.contextTokens !== undefined ? (snap.contextTokens / snap.contextWindow) * 100 : 0)
-    const ctxHint = snap.contextTokens !== undefined ? `${tokens(snap.contextTokens)} von ${tokens(snap.contextWindow)}` : `von ${tokens(snap.contextWindow)}`
+    const hasCtx = snap.contextWindow > 0
+    const ctxPct = snap.contextPercent ?? (snap.contextTokens !== undefined && hasCtx ? (snap.contextTokens / snap.contextWindow) * 100 : 0)
+    const ctxHint = !hasCtx ? '' : snap.contextTokens !== undefined ? `${tokens(snap.contextTokens)} von ${tokens(snap.contextWindow)}` : `von ${tokens(snap.contextWindow)}`
+    const limitMeter = (kind: string): Meter => {
+      const l = snap.limits.find(x => x.kind === kind)
+      return {
+        key: kind,
+        label: NAMES[kind] ?? kind,
+        percent: l ? l.percentUsed : 0,
+        value: l ? `${Math.round(l.percentUsed)}%` : '–',
+        hint: l ? resetTime(l.resetsAt) : '',
+        segments: SEGMENTS[kind] ?? 1,
+      }
+    }
+    // Feste Spalten: Kontext, 5 Std., Woche – so springt das Layout nicht, wenn ein Wert kurz fehlt.
+    const extra = snap.limits.filter(l => !FIXED_KINDS.includes(l.kind)).map(l => limitMeter(l.kind))
     const meters: Meter[] = [
-      { key: 'ctx', label: 'Kontext', percent: ctxPct, value: `${Math.round(ctxPct)}%`, hint: ctxHint, segments: 1 },
-      ...snap.limits.map(l => ({
-        key: l.kind,
-        label: NAMES[l.kind] ?? l.kind,
-        percent: l.percentUsed,
-        value: `${Math.round(l.percentUsed)}%`,
-        hint: resetTime(l.resetsAt),
-        segments: SEGMENTS[l.kind] ?? 1,
-      })),
+      { key: 'ctx', label: 'Kontext', percent: ctxPct, value: hasCtx ? `${Math.round(ctxPct)}%` : '–', hint: ctxHint, segments: 1 },
+      ...FIXED_KINDS.map(limitMeter),
+      ...extra,
     ]
 
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -326,7 +345,7 @@ export const register: Register = on => {
         }}
       >
         <Text color={cacheColor}>{ring ? pie(ring) : '○'}</Text>{' '}
-        <Text bold color={cacheColor}>{ring ? (ring.isCold ? 'kalt' : ring.label) : 'Cache'}</Text>
+        <Text bold color={cacheColor}>{(ring ? (ring.isCold ? 'kalt' : ring.label) : 'kalt').padStart(4, '\u2007')}</Text>
         {kw.isOn ? ' ☕' : ''}
       </Button>
     )
